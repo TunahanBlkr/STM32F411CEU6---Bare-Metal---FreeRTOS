@@ -21,8 +21,7 @@ void Reset_Handler(void) {
     __set_MSP((uint32_t)&_vStackTop);
 
     SCB->VTOR = (uint32_t)&__vectors_start__;
-    __DSB();
-    __ISB();
+    __DSB(); __ISB();
 
     memory_copy(&__data_start__, &__data_load__, &__data_end__);
     memory_clear(&__bss_start__, &__bss_end__);
@@ -33,12 +32,10 @@ void Reset_Handler(void) {
     ClockInit();
 
     NVIC_SetPriorityGrouping(3);
-    __DSB();
-    __ISB();
+    __DSB(); __ISB();
 
     __enable_irq();
-    __DSB();
-    __ISB();
+    __DSB(); __ISB();
 
     main();
 
@@ -47,8 +44,9 @@ void Reset_Handler(void) {
 
 static void ClockInit(void) {
     //GPIO and PWR Clock Enable - Other Peripheral Clocks Must Be Enabled Before Using
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN_Msk | RCC_AHB1ENR_GPIOBEN_Msk | RCC_AHB1ENR_GPIOCEN_Msk;
     RCC->APB1ENR |= RCC_APB1ENR_PWREN_Msk;
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN_Msk | RCC_AHB1ENR_GPIOBEN_Msk | RCC_AHB1ENR_GPIOCEN_Msk;
+    __DSB(); __ISB();
 
     // 96MHz Clock Needs Power Scale 1
     PWR->CR |= PWR_CR_VOS_Msk; // Scale 1 Mode

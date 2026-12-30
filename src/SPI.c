@@ -1,16 +1,79 @@
 #include "SPI.h"
 
-uint8_t SPI1_TX_Buffer[SPI_BUFFER_SIZE];
-uint8_t SPI2_TX_Buffer[SPI_BUFFER_SIZE];
-uint8_t SPI3_TX_Buffer[SPI_BUFFER_SIZE];
+volatile uint8_t SPI1_TX_Buffer[SPI_BUFFER_SIZE];
+volatile uint8_t SPI2_TX_Buffer[SPI_BUFFER_SIZE];
+volatile uint8_t SPI3_TX_Buffer[SPI_BUFFER_SIZE];
 
-SemaphoreHandle_t SPI1_Semaphore_Binary;
-SemaphoreHandle_t SPI2_Semaphore_Binary;
-SemaphoreHandle_t SPI3_Semaphore_Binary;
+SemaphoreHandle_t SPI1_Semaphore_Binary = NULL;
+SemaphoreHandle_t SPI2_Semaphore_Binary = NULL;
+SemaphoreHandle_t SPI3_Semaphore_Binary = NULL;
 
-SemaphoreHandle_t SPI1_Semaphore_Mutex;
-SemaphoreHandle_t SPI2_Semaphore_Mutex;
-SemaphoreHandle_t SPI3_Semaphore_Mutex;
+SemaphoreHandle_t SPI1_Semaphore_Mutex = NULL;
+SemaphoreHandle_t SPI2_Semaphore_Mutex = NULL;
+SemaphoreHandle_t SPI3_Semaphore_Mutex = NULL;
+
+__STATIC_FORCEINLINE void DMA2_Stream3_Flags_Clear(uint8_t msk) {
+    DMA2->LIFCR = (msk) << 22;
+}
+
+__STATIC_FORCEINLINE void DMA2_Stream2_Flags_Clear(uint8_t msk) {
+    DMA2->LIFCR = (msk) << 16;
+}
+
+__STATIC_FORCEINLINE void DMA1_Stream4_Flags_Clear(uint8_t msk) {
+    DMA1->HIFCR = (msk) << 0;
+}
+
+__STATIC_FORCEINLINE void DMA1_Stream3_Flags_Clear(uint8_t msk) {
+    DMA1->LIFCR = (msk) << 22;
+}
+
+__STATIC_FORCEINLINE void DMA1_Stream7_Flags_Clear(uint8_t msk) {
+    DMA1->HIFCR = (msk) << 22;
+}
+
+__STATIC_FORCEINLINE void DMA1_Stream2_Flags_Clear(uint8_t msk) {
+    DMA1->LIFCR = (msk) << 16;
+}
+
+#define SPI1_TX_DMA_Flags_Clear DMA2_Stream3_Flags_Clear
+#define SPI1_RX_DMA_Flags_Clear DMA2_Stream2_Flags_Clear
+#define SPI2_TX_DMA_Flags_Clear DMA1_Stream4_Flags_Clear
+#define SPI2_RX_DMA_Flags_Clear DMA1_Stream3_Flags_Clear
+#define SPI3_TX_DMA_Flags_Clear DMA1_Stream7_Flags_Clear
+#define SPI3_RX_DMA_Flags_Clear DMA1_Stream2_Flags_Clear
+
+/******************************************************************/
+/* SPI Speed Change ***********************************************/
+/******************************************************************/
+
+static void SPI_Change_Speed(SPI_TypeDef* SPI, uint32_t MaxSpeed) {
+    while(SPI->SR & SPI_SR_BSY_Msk) {}
+
+    SPI->CR1 &= ~SPI_CR1_SPE_Msk;
+    while(SPI->CR1 & SPI_CR1_SPE_Msk) {}
+
+    uint8_t divider = 1;
+    uint32_t ClockFreq = ((SPI == SPI2) || (SPI == SPI3)) ? APB1_CLK_FREQ : APB2_CLK_FREQ;
+    while(((ClockFreq >> divider) > MaxSpeed) && (divider < 8)) divider++;
+
+    SPI->CR1 &= ~SPI_CR1_BR_Msk;
+    SPI->CR1 |= (divider - 1) << SPI_CR1_BR_Pos;
+
+    SPI->CR1 |= SPI_CR1_SPE_Msk;
+}
+
+void SPI1_Change_Speed(uint32_t MaxSpeed) {
+    SPI_Change_Speed(SPI1, MaxSpeed);
+}
+
+void SPI2_Change_Speed(uint32_t MaxSpeed) {
+    SPI_Change_Speed(SPI2, MaxSpeed);
+}
+
+void SPI3_Change_Speed(uint32_t MaxSpeed) {
+    SPI_Change_Speed(SPI3, MaxSpeed);
+}
 
 /******************************************************************/
 /* SPI Initialization *********************************************/
@@ -22,7 +85,7 @@ static void SPI_Common_Init(SPI_TypeDef* SPI, uint32_t MaxSpeed, SPI_BitOrder bi
 
     uint32_t cr1 = SPI_CR1_SSM_Msk | SPI_CR1_SSI_Msk | SPI_CR1_MSTR_Msk;
 
-    uint16_t divider = 1;
+    uint8_t divider = 1;
     uint32_t ClockFreq = ((SPI == SPI2) || (SPI == SPI3)) ? APB1_CLK_FREQ : APB2_CLK_FREQ;
     while(((ClockFreq >> divider) > MaxSpeed) && (divider < 8)) divider++;
     cr1 |= (divider - 1) << SPI_CR1_BR_Pos;
@@ -42,11 +105,12 @@ static void SPI_Common_Init(SPI_TypeDef* SPI, uint32_t MaxSpeed, SPI_BitOrder bi
 }
 
 void SPI1_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) {
-    RCC->APB2ENR |= RCC_APB2ENR_SPI1EN_Msk;
+    RCC->APB2ENR |= RCC_APB2ENR_SPI1EN_Msk; // SPI1 Clock Enable + GPIO Clock Enabled in startup.c
+    RCC->AHB1ENR |= RCC_AHB1ENR_DMA2EN_Msk; // DMA2 Clock Enable
     __DSB(); __ISB();
 
-    SPI1_Semaphore_Mutex = xSemaphoreCreateMutex();
-    SPI1_Semaphore_Binary = xSemaphoreCreateBinary();
+    if(SPI1_Semaphore_Mutex == NULL)  SPI1_Semaphore_Mutex = xSemaphoreCreateMutex();
+    if(SPI1_Semaphore_Binary == NULL) SPI1_Semaphore_Binary = xSemaphoreCreateBinary();
 
     //GPIO_Init
     //SSEL
@@ -78,32 +142,25 @@ void SPI1_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
     GPIOA->AFR[0]  |=  (0x5UL << GPIO_AFRL_AFSEL5_Pos) | (0x5UL << GPIO_AFRL_AFSEL6_Pos) | (0x5UL << GPIO_AFRL_AFSEL7_Pos);
 
     //DMA_Init
-    DMA_Init_Struct SPI1_DMA_TX = {
-        .DMA_Stream = SPI1_TX_DMA_Stream,
-        .channel = SPI1_TX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI1->DR),
-        .MEM_BASE_ADDR = (uint32_t) SPI1_TX_Buffer,
-        .pl_level = PL_MEDIUM,
-        .direction = MEM_TO_PER
-    };
+    SPI1_TX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI1_TX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
 
-    DMA_Init_Struct SPI1_DMA_RX = {
-        .DMA_Stream = SPI1_RX_DMA_Stream,
-        .channel = SPI1_RX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI1->DR),
-        .MEM_BASE_ADDR = 0,
-        .pl_level = PL_HIGH,
-        .direction = PER_TO_MEM
-    };
-
-    DMA_StreamX_Init_For_Communication_Protocols(SPI1_DMA_TX);
-    DMA_StreamX_Init_For_Communication_Protocols(SPI1_DMA_RX); // DMA was Configured and Flags were Cleared
+    SPI1_TX_DMA_Flags_Clear(0x3D);
+    SPI1_TX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI1_TX_DMA_Channel) | DMA_SxCR_PL_SET(PL_LOW) | DMA_SxCR_DIR_SET(MEM_TO_PER) | DMA_SxCR_MINC_Msk;
+    SPI1_TX_DMA_Stream->NDTR = 0;
+    SPI1_TX_DMA_Stream->PAR  = (uint32_t) &(SPI1->DR); // DR_REGISTER_ADDR
+    SPI1_TX_DMA_Stream->M0AR = (uint32_t) SPI1_TX_Buffer; // BUFFER_ADDR
+    /**/
+    SPI1_RX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI1_RX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
+    
+    SPI1_RX_DMA_Flags_Clear(0x3D);
+    SPI1_RX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI1_RX_DMA_Channel) | DMA_SxCR_PL_SET(PL_MEDIUM) | DMA_SxCR_DIR_SET(PER_TO_MEM) | DMA_SxCR_MINC_Msk | DMA_SxCR_TCIE_Msk;
+    SPI1_RX_DMA_Stream->NDTR = 0;
+    SPI1_RX_DMA_Stream->PAR  = (uint32_t) &(SPI1->DR); // DR_REGISTER_ADDR
+    SPI1_RX_DMA_Stream->M0AR = 0; // BUFFER_ADDR
 
     SPI_Common_Init(SPI1, MaxSpeed, bitOrder, pol_pha);
-
-    SPI1_RX_DMA_Stream->CR |= DMA_SxCR_TCIE_Msk;
 
     NVIC_SetPriority(DMA2_Stream2_IRQn, 5);
     NVIC_EnableIRQ(DMA2_Stream2_IRQn);
@@ -112,11 +169,12 @@ void SPI1_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
 }
 
 void SPI2_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) {
-    RCC->APB1ENR |= RCC_APB1ENR_SPI2EN_Msk;
+    RCC->APB1ENR |= RCC_APB1ENR_SPI2EN_Msk; // SPI2 Clock Enable + GPIO Clock Enabled in startup.c
+    RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN_Msk; // DMA1 Clock Enable
     __DSB(); __ISB();
 
-    SPI2_Semaphore_Mutex = xSemaphoreCreateMutex();
-    SPI2_Semaphore_Binary = xSemaphoreCreateBinary();
+    if(SPI2_Semaphore_Mutex == NULL)  SPI2_Semaphore_Mutex = xSemaphoreCreateMutex();
+    if(SPI2_Semaphore_Binary == NULL) SPI2_Semaphore_Binary = xSemaphoreCreateBinary();
 
     //GPIO_Init
     //SSEL
@@ -148,32 +206,25 @@ void SPI2_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
     GPIOB->AFR[1]  |=  (0x5UL << GPIO_AFRH_AFSEL13_Pos) | (0x5UL << GPIO_AFRH_AFSEL14_Pos) | (0x5UL << GPIO_AFRH_AFSEL15_Pos);
 
     //DMA_Init
-    DMA_Init_Struct SPI2_DMA_TX = {
-        .DMA_Stream = SPI2_TX_DMA_Stream,
-        .channel = SPI2_TX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI2->DR),
-        .MEM_BASE_ADDR = (uint32_t) SPI2_TX_Buffer,
-        .pl_level = PL_MEDIUM,
-        .direction = MEM_TO_PER
-    };
+    SPI2_TX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI2_TX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
 
-    DMA_Init_Struct SPI2_DMA_RX = {
-        .DMA_Stream = SPI2_RX_DMA_Stream,
-        .channel = SPI2_RX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI2->DR),
-        .MEM_BASE_ADDR = 0,
-        .pl_level = PL_HIGH,
-        .direction = PER_TO_MEM
-    };
-
-    DMA_StreamX_Init_For_Communication_Protocols(SPI2_DMA_TX);
-    DMA_StreamX_Init_For_Communication_Protocols(SPI2_DMA_RX);
+    SPI2_TX_DMA_Flags_Clear(0x3D);
+    SPI2_TX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI2_TX_DMA_Channel) | DMA_SxCR_PL_SET(PL_LOW) | DMA_SxCR_DIR_SET(MEM_TO_PER) | DMA_SxCR_MINC_Msk;
+    SPI2_TX_DMA_Stream->NDTR = 0;
+    SPI2_TX_DMA_Stream->PAR  = (uint32_t) &(SPI2->DR); // DR_REGISTER_ADDR
+    SPI2_TX_DMA_Stream->M0AR = (uint32_t) SPI2_TX_Buffer; // BUFFER_ADDR
+    /**/
+    SPI2_RX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI2_RX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
+    
+    SPI2_RX_DMA_Flags_Clear(0x3D);
+    SPI2_RX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI2_RX_DMA_Channel) | DMA_SxCR_PL_SET(PL_MEDIUM) | DMA_SxCR_DIR_SET(PER_TO_MEM) | DMA_SxCR_MINC_Msk | DMA_SxCR_TCIE_Msk;
+    SPI2_RX_DMA_Stream->NDTR = 0;
+    SPI2_RX_DMA_Stream->PAR  = (uint32_t) &(SPI2->DR); // DR_REGISTER_ADDR
+    SPI2_RX_DMA_Stream->M0AR = 0; // BUFFER_ADDR
 
     SPI_Common_Init(SPI2, MaxSpeed, bitOrder, pol_pha);
-
-    SPI2_RX_DMA_Stream->CR |= DMA_SxCR_TCIE_Msk;
 
     NVIC_SetPriority(DMA1_Stream3_IRQn, 5);
     NVIC_EnableIRQ(DMA1_Stream3_IRQn);
@@ -182,11 +233,12 @@ void SPI2_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
 }
 
 void SPI3_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) {
-    RCC->APB1ENR |= RCC_APB1ENR_SPI3EN_Msk;
+    RCC->APB1ENR |= RCC_APB1ENR_SPI3EN_Msk; // SPI3 Clock Enable + GPIO Clock Enabled in startup.c
+    RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN_Msk; // DMA1 Clock Enable
     __DSB(); __ISB();
 
-    SPI3_Semaphore_Mutex = xSemaphoreCreateMutex();
-    SPI3_Semaphore_Binary = xSemaphoreCreateBinary();
+    if(SPI3_Semaphore_Mutex == NULL)  SPI3_Semaphore_Mutex = xSemaphoreCreateMutex();
+    if(SPI3_Semaphore_Binary == NULL) SPI3_Semaphore_Binary = xSemaphoreCreateBinary();
 
     //GPIO_Init
     //SSEL
@@ -218,32 +270,25 @@ void SPI3_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
     GPIOB->AFR[0]  |=  (0x6UL << GPIO_AFRL_AFSEL3_Pos) | (0x6UL << GPIO_AFRL_AFSEL4_Pos) | (0x6UL << GPIO_AFRL_AFSEL5_Pos);
     
     //DMA_Init
-    DMA_Init_Struct SPI3_DMA_TX = {
-        .DMA_Stream = SPI3_TX_DMA_Stream,
-        .channel = SPI3_TX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI3->DR),
-        .MEM_BASE_ADDR = (uint32_t) SPI3_TX_Buffer,
-        .pl_level = PL_MEDIUM,
-        .direction = MEM_TO_PER
-    };
+    SPI3_TX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI3_TX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
 
-    DMA_Init_Struct SPI3_DMA_RX = {
-        .DMA_Stream = SPI3_RX_DMA_Stream,
-        .channel = SPI3_RX_DMA_Channel,
-        .DMA_NDTR = 0,
-        .PER_BASE_ADDR = (uint32_t) &(SPI3->DR),
-        .MEM_BASE_ADDR = 0,
-        .pl_level = PL_HIGH,
-        .direction = PER_TO_MEM
-    };
-
-    DMA_StreamX_Init_For_Communication_Protocols(SPI3_DMA_TX);
-    DMA_StreamX_Init_For_Communication_Protocols(SPI3_DMA_RX);
+    SPI3_TX_DMA_Flags_Clear(0x3D);
+    SPI3_TX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI3_TX_DMA_Channel) | DMA_SxCR_PL_SET(PL_LOW) | DMA_SxCR_DIR_SET(MEM_TO_PER) | DMA_SxCR_MINC_Msk;
+    SPI3_TX_DMA_Stream->NDTR = 0;
+    SPI3_TX_DMA_Stream->PAR  = (uint32_t) &(SPI3->DR); // DR_REGISTER_ADDR
+    SPI3_TX_DMA_Stream->M0AR = (uint32_t) SPI3_TX_Buffer; // BUFFER_ADDR
+    /**/
+    SPI3_RX_DMA_Stream->CR &= ~DMA_SxCR_EN_Msk;
+    while (SPI3_RX_DMA_Stream->CR & DMA_SxCR_EN_Msk) {}
+    
+    SPI3_RX_DMA_Flags_Clear(0x3D);
+    SPI3_RX_DMA_Stream->CR   = DMA_SxCR_CHSEL_SET(SPI3_RX_DMA_Channel) | DMA_SxCR_PL_SET(PL_MEDIUM) | DMA_SxCR_DIR_SET(PER_TO_MEM) | DMA_SxCR_MINC_Msk | DMA_SxCR_TCIE_Msk;
+    SPI3_RX_DMA_Stream->NDTR = 0;
+    SPI3_RX_DMA_Stream->PAR  = (uint32_t) &(SPI3->DR); // DR_REGISTER_ADDR
+    SPI3_RX_DMA_Stream->M0AR = 0; // BUFFER_ADDR
 
     SPI_Common_Init(SPI3, MaxSpeed, bitOrder, pol_pha);
-
-    SPI3_RX_DMA_Stream->CR |= DMA_SxCR_TCIE_Msk;
 
     NVIC_SetPriority(DMA1_Stream2_IRQn, 5);
     NVIC_EnableIRQ(DMA1_Stream2_IRQn);
@@ -255,9 +300,7 @@ void SPI3_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha) 
 /* SPI Transfer Blocking Functions ********************************/
 /******************************************************************/
 
-static uint16_t SPI_Transfer_Blocking(SPI_TypeDef* SPI, uint16_t c) {
-    SPI->CR2 &= ~(SPI_CR2_TXDMAEN_Msk | SPI_CR2_RXDMAEN_Msk);
-
+static uint8_t SPI_Transfer_Blocking(SPI_TypeDef* SPI, uint8_t c) {
     volatile uint16_t dummy;
     dummy = SPI->DR;
     dummy = SPI->SR;
@@ -266,43 +309,32 @@ static uint16_t SPI_Transfer_Blocking(SPI_TypeDef* SPI, uint16_t c) {
     while(!(SPI->SR & SPI_SR_TXE_Msk)) {}
     SPI->DR = c;
     while(!(SPI->SR & SPI_SR_RXNE_Msk)) {}
-    uint16_t receive = SPI->DR;
-
-    SPI->CR2 |= SPI_CR2_TXDMAEN_Msk | SPI_CR2_RXDMAEN_Msk;
+    uint8_t receive = SPI->DR;
 
     return receive;
 }
 
-uint16_t SPI1_Transfer_Blocking(uint16_t c) {
-    xSemaphoreTake(SPI1_Semaphore_Mutex, portMAX_DELAY);
-    uint16_t receive = SPI_Transfer_Blocking(SPI1, c);
-    xSemaphoreGive(SPI1_Semaphore_Mutex);
-    return receive;
+uint8_t SPI1_Transfer_Blocking(uint8_t c) {
+    return SPI_Transfer_Blocking(SPI1, c);
 }
 
-uint16_t SPI2_Transfer_Blocking(uint16_t c) {
-    xSemaphoreTake(SPI2_Semaphore_Mutex, portMAX_DELAY);
-    uint16_t receive = SPI_Transfer_Blocking(SPI2, c);
-    xSemaphoreGive(SPI2_Semaphore_Mutex);
-    return receive;
+uint8_t SPI2_Transfer_Blocking(uint8_t c) {
+    return SPI_Transfer_Blocking(SPI2, c);
 }
 
-uint16_t SPI3_Transfer_Blocking(uint16_t c) {
-    xSemaphoreTake(SPI3_Semaphore_Mutex, portMAX_DELAY);
-    uint16_t receive = SPI_Transfer_Blocking(SPI3, c);
-    xSemaphoreGive(SPI3_Semaphore_Mutex);
-    return receive;
+uint8_t SPI3_Transfer_Blocking(uint8_t c) {
+    return SPI_Transfer_Blocking(SPI3, c);
 }
 
-uint16_t SPI1_Receive_Blocking(void) {
+uint8_t SPI1_Receive_Blocking(void) {
     return SPI1_Transfer_Blocking(0xFF);
 }
 
-uint16_t SPI2_Receive_Blocking(void) {
+uint8_t SPI2_Receive_Blocking(void) {
     return SPI2_Transfer_Blocking(0xFF);
 }
 
-uint16_t SPI3_Receive_Blocking(void) {
+uint8_t SPI3_Receive_Blocking(void) {
     return SPI3_Transfer_Blocking(0xFF);
 }
 
@@ -310,10 +342,8 @@ uint16_t SPI3_Receive_Blocking(void) {
 /* SPI Transfer Buffer Functions **********************************/
 /******************************************************************/
 
-int16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
-    
-    xSemaphoreTake(SPI1_Semaphore_Mutex, portMAX_DELAY);
+uint16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     volatile uint16_t dummy;
     dummy = SPI1->DR;
@@ -323,11 +353,11 @@ int16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     SPI1_RX_DMA_Stream->M0AR = (uint32_t) buffer;
     __DSB(); __ISB();
 
-    memcpy(SPI1_TX_Buffer, buffer, size);
+    memcpy((void*) SPI1_TX_Buffer, buffer, size);
     __DSB(); __ISB();
 
-    DMA_StreamX_Clear_Flags(SPI1_RX_DMA_Stream);
-    DMA_StreamX_Clear_Flags(SPI1_TX_DMA_Stream);
+    SPI1_RX_DMA_Flags_Clear(0x3D);
+    SPI1_TX_DMA_Flags_Clear(0x3D);
 
     SPI1_RX_DMA_Stream->NDTR = size;
     SPI1_TX_DMA_Stream->NDTR = size;
@@ -338,15 +368,11 @@ int16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     // Binary Semaphore will be given inside DMA Transfer Complete Interrupt
     xSemaphoreTake(SPI1_Semaphore_Binary, portMAX_DELAY);
 
-    xSemaphoreGive(SPI1_Semaphore_Mutex);
-
     return size;
 }
 
-int16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
-    
-    xSemaphoreTake(SPI2_Semaphore_Mutex, portMAX_DELAY);
+uint16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     volatile uint16_t dummy;
     dummy = SPI2->DR;
@@ -356,11 +382,11 @@ int16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     SPI2_RX_DMA_Stream->M0AR = (uint32_t) buffer;
     __DSB(); __ISB();
 
-    memcpy(SPI2_TX_Buffer, buffer, size);
+    memcpy((void*) SPI2_TX_Buffer, buffer, size);
     __DSB(); __ISB();
 
-    DMA_StreamX_Clear_Flags(SPI2_RX_DMA_Stream);
-    DMA_StreamX_Clear_Flags(SPI2_TX_DMA_Stream);
+    SPI2_RX_DMA_Flags_Clear(0x3D);
+    SPI2_TX_DMA_Flags_Clear(0x3D);
 
     SPI2_RX_DMA_Stream->NDTR = size;
     SPI2_TX_DMA_Stream->NDTR = size;
@@ -371,15 +397,11 @@ int16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     // Binary Semaphore will be given inside DMA Transfer Complete Interrupt
     xSemaphoreTake(SPI2_Semaphore_Binary, portMAX_DELAY);
 
-    xSemaphoreGive(SPI2_Semaphore_Mutex);
-
     return size;
 }
 
-int16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
-    
-    xSemaphoreTake(SPI3_Semaphore_Mutex, portMAX_DELAY);
+uint16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     volatile uint16_t dummy;
     dummy = SPI3->DR;
@@ -389,11 +411,11 @@ int16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     SPI3_RX_DMA_Stream->M0AR = (uint32_t) buffer;
     __DSB(); __ISB();
 
-    memcpy(SPI3_TX_Buffer, buffer, size);
+    memcpy((void*) SPI3_TX_Buffer, buffer, size);
     __DSB(); __ISB();
 
-    DMA_StreamX_Clear_Flags(SPI3_RX_DMA_Stream);
-    DMA_StreamX_Clear_Flags(SPI3_TX_DMA_Stream);
+    SPI3_RX_DMA_Flags_Clear(0x3D);
+    SPI3_TX_DMA_Flags_Clear(0x3D);
 
     SPI3_RX_DMA_Stream->NDTR = size;
     SPI3_TX_DMA_Stream->NDTR = size;
@@ -404,13 +426,11 @@ int16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size) {
     // Binary Semaphore will be given inside DMA Transfer Complete Interrupt
     xSemaphoreTake(SPI3_Semaphore_Binary, portMAX_DELAY);
 
-    xSemaphoreGive(SPI3_Semaphore_Mutex);
-
     return size;
 }
 
-int16_t SPI1_Receive_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
+uint16_t SPI1_Receive_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     memset(buffer, 0xFF, size);
     __DSB(); __ISB();
@@ -420,8 +440,8 @@ int16_t SPI1_Receive_Buffer(uint8_t* buffer, uint16_t size) {
     return size;
 }
 
-int16_t SPI2_Receive_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
+uint16_t SPI2_Receive_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     memset(buffer, 0xFF, size);
     __DSB(); __ISB();
@@ -431,8 +451,8 @@ int16_t SPI2_Receive_Buffer(uint8_t* buffer, uint16_t size) {
     return size;
 }
 
-int16_t SPI3_Receive_Buffer(uint8_t* buffer, uint16_t size) {
-    if((size > SPI_BUFFER_SIZE) || (size == 0)) return -1;
+uint16_t SPI3_Receive_Buffer(uint8_t* buffer, uint16_t size) {
+    if((size > SPI_BUFFER_SIZE) || (size == 0)) return 0;
 
     memset(buffer, 0xFF, size);
     __DSB(); __ISB();
@@ -449,8 +469,8 @@ int16_t SPI3_Receive_Buffer(uint8_t* buffer, uint16_t size) {
 void DMA2_Stream2_IRQHandler(void) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    DMA2->LIFCR = 0x3D << 16; //SPI1_RX Flags Clear
-    DMA2->LIFCR = 0x3D << 22; //SPI1_TX Flags Clear
+    DMA2_Stream2_Flags_Clear(0x3D);
+    DMA2_Stream3_Flags_Clear(0x3D);
 
     SPI1_TX_DMA_Stream->M0AR = (uint32_t) SPI1_TX_Buffer;
 
@@ -462,8 +482,8 @@ void DMA2_Stream2_IRQHandler(void) {
 void DMA1_Stream3_IRQHandler(void) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    DMA1->LIFCR = 0x3D << 22; //SPI2_RX Flags Clear
-    DMA1->HIFCR = 0x3D << 0 ; //SPI2_TX Flags Clear
+    DMA1_Stream3_Flags_Clear(0x3D);
+    DMA1_Stream4_Flags_Clear(0x3D);
 
     SPI2_TX_DMA_Stream->M0AR = (uint32_t) SPI2_TX_Buffer;
 
@@ -475,8 +495,8 @@ void DMA1_Stream3_IRQHandler(void) {
 void DMA1_Stream2_IRQHandler(void) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    DMA1->LIFCR = 0x3D << 16; //SPI3_RX Flags Clear
-    DMA1->HIFCR = 0x3D << 22; //SPI3_TX Flags Clear
+    DMA1_Stream2_Flags_Clear(0x3D);
+    DMA1_Stream7_Flags_Clear(0x3D);
 
     SPI3_TX_DMA_Stream->M0AR = (uint32_t) SPI3_TX_Buffer;
 

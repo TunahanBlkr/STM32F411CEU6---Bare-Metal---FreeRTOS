@@ -40,34 +40,79 @@ typedef enum {SPI_MSB_First, SPI_LSB_First} SPI_BitOrder;
 typedef enum {CPOL_LOW_CPHA_LOW, CPOL_LOW_CPHA_HIGH, CPOL_HIGH_CPHA_LOW, CPOL_HIGH_CPHA_HIGH} SPI_CPOL_CPHA;
 
 /******************************************************************/
+/* SPI Speed Change ***********************************************/
+/******************************************************************/
+
+void SPI1_Change_Speed(uint32_t MaxSpeed);
+void SPI2_Change_Speed(uint32_t MaxSpeed);
+void SPI3_Change_Speed(uint32_t MaxSpeed);
+
+/******************************************************************/
 /* SPI Initialization *********************************************/
 /******************************************************************/
 
-void SPI1_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha);
-void SPI2_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha);
-void SPI3_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha);
+void SPI1_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha); // SSEL1 - PA4  // SCLK1 - PA5  // MISO1 - PA6  // MOSI1 - PA7  //
+void SPI2_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha); // SSEL2 - PB12 // SCLK2 - PB13 // MISO2 - PB14 // MOSI2 - PB15 //
+void SPI3_Init(uint32_t MaxSpeed, SPI_BitOrder bitOrder, SPI_CPOL_CPHA pol_pha); // SSEL3 - PA15 // SCLK3 - PB3  // MISO3 - PB4  // MOSI3 - PB5  //
 
 /******************************************************************/
 /* SPI Transfer Blocking Functions ********************************/
 /******************************************************************/
 
-uint16_t SPI1_Transfer_Blocking(uint16_t c);
-uint16_t SPI2_Transfer_Blocking(uint16_t c);
-uint16_t SPI3_Transfer_Blocking(uint16_t c);
-uint16_t SPI1_Receive_Blocking(void);
-uint16_t SPI2_Receive_Blocking(void);
-uint16_t SPI3_Receive_Blocking(void);
+uint8_t SPI1_Transfer_Blocking(uint8_t c);
+uint8_t SPI2_Transfer_Blocking(uint8_t c);
+uint8_t SPI3_Transfer_Blocking(uint8_t c);
+uint8_t SPI1_Receive_Blocking(void);
+uint8_t SPI2_Receive_Blocking(void);
+uint8_t SPI3_Receive_Blocking(void);
 
 /******************************************************************/
 /* SPI Transfer Buffer Functions **********************************/
 /******************************************************************/
 
-int16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size);
-int16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size);
-int16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size);
-int16_t SPI1_Receive_Buffer(uint8_t* buffer, uint16_t size);
-int16_t SPI2_Receive_Buffer(uint8_t* buffer, uint16_t size);
-int16_t SPI3_Receive_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI1_Transfer_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI2_Transfer_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI3_Transfer_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI1_Receive_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI2_Receive_Buffer(uint8_t* buffer, uint16_t size);
+uint16_t SPI3_Receive_Buffer(uint8_t* buffer, uint16_t size);
+
+extern SemaphoreHandle_t SPI1_Semaphore_Mutex;
+extern SemaphoreHandle_t SPI2_Semaphore_Mutex;
+extern SemaphoreHandle_t SPI3_Semaphore_Mutex;
+
+__STATIC_FORCEINLINE void SPI1_CS_LOW(void) {
+    xSemaphoreTake(SPI1_Semaphore_Mutex, portMAX_DELAY);
+    GPIOA->BSRR = GPIO_BSRR_BR4_Msk;
+}
+
+__STATIC_FORCEINLINE void SPI1_CS_HIGH(void) {
+    while(SPI1->SR & SPI_SR_BSY_Msk) {}
+    GPIOA->BSRR = GPIO_BSRR_BS4_Msk;
+    xSemaphoreGive(SPI1_Semaphore_Mutex);
+}
+
+__STATIC_FORCEINLINE void SPI2_CS_LOW(void) {
+    xSemaphoreTake(SPI2_Semaphore_Mutex, portMAX_DELAY);
+    GPIOB->BSRR = GPIO_BSRR_BR12_Msk;
+}
+
+__STATIC_FORCEINLINE void SPI2_CS_HIGH(void) {
+    while(SPI2->SR & SPI_SR_BSY_Msk) {}
+    GPIOB->BSRR = GPIO_BSRR_BS12_Msk;
+    xSemaphoreGive(SPI2_Semaphore_Mutex);
+}
+
+__STATIC_FORCEINLINE void SPI3_CS_LOW(void) {
+    xSemaphoreTake(SPI3_Semaphore_Mutex, portMAX_DELAY);
+    GPIOA->BSRR = GPIO_BSRR_BR15_Msk;
+}
+
+__STATIC_FORCEINLINE void SPI3_CS_HIGH(void) {
+    while(SPI3->SR & SPI_SR_BSY_Msk) {}
+    GPIOA->BSRR = GPIO_BSRR_BS15_Msk;
+    xSemaphoreGive(SPI3_Semaphore_Mutex);
+}
 
 #ifdef __cplusplus
 }

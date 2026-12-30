@@ -1,40 +1,36 @@
-CC		= arm-none-eabi-gcc
-CXX		= arm-none-eabi-g++
-LD		= arm-none-eabi-g++
-OBJCOPY	= arm-none-eabi-objcopy
+CC      = arm-none-eabi-gcc
+CXX     = arm-none-eabi-g++
+LD      = $(CXX)
+OBJCOPY = arm-none-eabi-objcopy
+SIZE    = arm-none-eabi-size
 
-BUILD_DIR	= build
-OBJ_DIR		= $(BUILD_DIR)/Object_Files
-SRC_DIR		= src
-INC_DIRS	= include include/FreeRTOS_include include/CMSIS
-LIB_DIR		= lib
+BUILD_DIR = build
+OBJ_DIR   = $(BUILD_DIR)/Object_Files
+SRC_DIR   = src
+INC_DIRS  = include include/FreeRTOS_include include/CMSIS
+LIB_DIR   = lib
 
-MCU			= -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
-CFLAGS		= $(MCU) -Wall -Wextra -O2 -ffunction-sections -fdata-sections
-CXXFLAGS	= $(CFLAGS) -fno-exceptions -fno-rtti
+TARGET   = firmware
+LDSCRIPT = stm32f411ceu6.ld
+FREERTOS = $(LIB_DIR)/libfreertos.a
 
-LDSCRIPT    = stm32f411ceu6.ld
+MCU      = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
+CPPFLAGS = $(addprefix -I,$(INC_DIRS)) -MMD -MP
+COMMON   = $(MCU) -Wall -Wextra -O2 -g3 -ffunction-sections -fdata-sections
+CFLAGS   = $(COMMON) -std=gnu11
+CXXFLAGS = $(COMMON) -std=gnu++17 -fno-exceptions -fno-rtti
+ASFLAGS  = $(MCU) -g3
 
-LDFLAGS		= $(MCU) --specs=nosys.specs -T$(LDSCRIPT)
-LDFLAGS    += -Wl,--gc-sections 
-LDFLAGS    += -Wl,--no-warn-rwx-segments 
-LDFLAGS    += -Wl,--start-group -lc -lm -lnosys -Wl,--end-group
+LDFLAGS  = $(MCU) -T$(LDSCRIPT) --specs=nano.specs --specs=nosys.specs
+LDFLAGS += -Wl,--gc-sections -Wl,--no-warn-rwx-segments
+LDFLAGS += -Wl,-Map=$(BUILD_DIR)/$(TARGET).map
+LDLIBS   = -L$(LIB_DIR) -lfreertos -lm
 
-INCLUDES	= $(addprefix -I, $(INC_DIRS))
-LIBS		= -L$(LIB_DIR) -lfreertos
-
-C_SOURCES	= $(wildcard $(SRC_DIR)/*.c)
-CPP_SOURCES	= $(wildcard $(SRC_DIR)/*.cpp)
+C_SOURCES   = $(wildcard $(SRC_DIR)/*.c)
+CPP_SOURCES = $(wildcard $(SRC_DIR)/*.cpp)
 ASM_SOURCES = $(wildcard $(SRC_DIR)/*.s)
-OBJS 		= $(addprefix $(OBJ_DIR)/, $(notdir $(C_SOURCES:.c=.o)) \
-        		$(notdir $(CPP_SOURCES:.cpp=.o)) \
-        		$(notdir $(ASM_SOURCES:.s=.o)))
-
-TARGET = firmware
-
-###############################################################################
-# Build rules
-###############################################################################
+OBJS = $(addprefix $(OBJ_DIR)/,$(notdir $(C_SOURCES:.c=.o) \
+       $(CPP_SOURCES:.cpp=.o) $(ASM_SOURCES:.s=.o)))
 
 ifeq ($(OS),Windows_NT)
     MKDIR = if not exist "$(1)" mkdir "$(1)"
@@ -42,31 +38,29 @@ else
     MKDIR = mkdir -p $(1)
 endif
 
-all: $(BUILD_DIR) $(OBJ_DIR) $(LIB_DIR) $(LIB_DIR)/libfreertos.a $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
+all: $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
 
-$(BUILD_DIR):
+$(OBJ_DIR) $(LIB_DIR):
 	$(call MKDIR,$@)
 
-$(OBJ_DIR):
-	$(call MKDIR,$@)
-
-$(LIB_DIR):
-	$(call MKDIR,$@)
-
-$(LIB_DIR)/libfreertos.a:
+# Always ask the sub-make whether the library is out of date
+$(FREERTOS): FORCE | $(LIB_DIR)
 	$(MAKE) -C External
 
+FORCE:
+
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c | $(OBJ_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp | $(OBJ_DIR)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.s | $(OBJ_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/$(TARGET).elf: $(OBJS)
-	$(LD) $^ $(LDFLAGS) $(LIBS) -o $@
+$(BUILD_DIR)/$(TARGET).elf: $(OBJS) $(FREERTOS) $(LDSCRIPT)
+	$(LD) $(OBJS) $(LDFLAGS) $(LDLIBS) -o $@
+	$(SIZE) $@
 
 $(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).elf
 	$(OBJCOPY) -O ihex $< $@
@@ -74,30 +68,16 @@ $(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).elf
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 	$(OBJCOPY) -O binary $< $@
 
-###############################################################################
-# Utility targets
-###############################################################################
-
 clean:
 ifeq ($(OS),Windows_NT)
-	if exist "$(BUILD_DIR)\*.elf" del /Q "$(BUILD_DIR)\*.elf"
-	if exist "$(BUILD_DIR)\*.hex" del /Q "$(BUILD_DIR)\*.hex"
-	if exist "$(BUILD_DIR)\*.bin" del /Q "$(BUILD_DIR)\*.bin"
-	if exist "$(BUILD_DIR)\Object_Files\*.o" del /Q "$(BUILD_DIR)\Object_Files\*.o"
+	if exist "$(BUILD_DIR)" rmdir /S /Q "$(BUILD_DIR)"
 else
-	rm -f $(BUILD_DIR)/*.elf $(BUILD_DIR)/*.hex $(BUILD_DIR)/*.bin $(OBJ_DIR)/*.o
+	rm -rf $(BUILD_DIR)
 endif
 
-clean_all:
-ifeq ($(OS),Windows_NT)
-	if exist "$(BUILD_DIR)\*.elf" del /Q "$(BUILD_DIR)\*.elf"
-	if exist "$(BUILD_DIR)\*.hex" del /Q "$(BUILD_DIR)\*.hex"
-	if exist "$(BUILD_DIR)\*.bin" del /Q "$(BUILD_DIR)\*.bin"
-	if exist "$(BUILD_DIR)\Object_Files\*.o" del /Q "$(BUILD_DIR)\Object_Files\*.o"
+clean_all: clean
 	$(MAKE) -C External clean
-else
-	rm -f $(BUILD_DIR)/*.elf $(BUILD_DIR)/*.hex $(BUILD_DIR)/*.bin $(OBJ_DIR)/*.o
-	$(MAKE) -C External clean
-endif
 
-.PHONY: all clean
+-include $(OBJS:.o=.d)
+
+.PHONY: all clean clean_all FORCE

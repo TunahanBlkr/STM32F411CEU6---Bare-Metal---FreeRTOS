@@ -1,15 +1,19 @@
-# Ignore lib folder
+# Build output
+build/
+
+# Generated libraries
 lib/
 
-# Ignore Object Files
+# Stray build files outside build/
 *.o
 *.obj
-
-# Ignore Executable Files
+*.d
+*.a
 *.elf
 *.hex
 *.bin
+*.map
 
-# Ignore IDE folder or file
+# IDE files
 .vscode/
 *.code-workspace
